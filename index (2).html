@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monkore</title>
+<style>body{margin:0;background:#111;color:#fff;font-family:sans-serif}
+#b{position:fixed;top:40%;left:50%;transform:translateX(-50%);font-size:24px;padding:16px 28px}</style>
+</head><body><button id="b">Enter VR</button>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script>
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x202030);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.05,100);
+const rig=new THREE.Group(); rig.add(camera); scene.add(rig);
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight); renderer.xr.enabled=true;
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff,0x443322,1));
+
+const solids=[];
+function box(x,y,z,w,h,d,c){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshLambertMaterial({color:c}));
+  m.position.set(x,y,z); scene.add(m);
+  m.box=new THREE.Box3().setFromObject(m); solids.push(m); return m;
+}
+box(0,-0.5,0,16,1,16,0x665544);
+for(const s of[-8,8]){box(s,1.5,0,0.5,3,16,0x444444); box(0,1.5,s,16,3,0.5,0x444444);}
+for(let i=1;i<=3;i++) box(i*1.5-3,i*0.25,-4,1,i*0.5,1,0x886644);
+
+const rocks=[];
+function addRock(){
+  const r=box(Math.random()*12-6,0.3,Math.random()*8-1,0.6,0.6,0.6,0xffcc22);
+  r.health=3; rocks.push(r);
+}
+for(let i=0;i<8;i++) addRock();
+
+const canvas=document.createElement('canvas'); canvas.width=256; canvas.height=64;
+const tex=new THREE.CanvasTexture(canvas);
+const sign=new THREE.Sprite(new THREE.SpriteMaterial({map:tex}));
+sign.scale.set(3,0.75,1); sign.position.set(0,2.6,-7); scene.add(sign);
+let score=0;
+function draw(){
+  const g=canvas.getContext('2d'); g.clearRect(0,0,256,64);
+  g.fillStyle='#fff'; g.font='32px sans-serif'; g.textAlign='center';
+  g.fillText('MONKORE  Ore: '+score,128,44); tex.needsUpdate=true;
+}
+draw();
+
+// Badges: delete a line to remove that badge
+const badges=[['OWNER','#d4a017'],['MODERATOR','#2e6fd8'],['MONKORE CREATOR','#8e44ad']];
+badges.forEach(([name,color],i)=>{
+  const c=document.createElement('canvas'); c.width=512; c.height=96;
+  const g=c.getContext('2d');
+  g.fillStyle=color; g.fillRect(0,0,512,96);
+  g.strokeStyle='#fff'; g.lineWidth=8; g.strokeRect(4,4,504,88);
+  g.fillStyle='#fff'; g.font='bold 40px sans-serif'; g.textAlign='center';
+  g.fillText('\u2605 '+name,256,62);
+  const b=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c)}));
+  b.scale.set(1.6,0.3,1); b.position.set(-3,2.2-i*0.4,-6.5); scene.add(b);
+});
+
+const hands=[0,1].map(i=>{
+  const grip=renderer.xr.getControllerGrip(i); rig.add(grip);
+  const mesh=new THREE.Mesh(new THREE.SphereGeometry(0.08),new THREE.MeshLambertMaterial({color:0x8a5a3a}));
+  rig.add(mesh);
+  const h={grip,mesh,anchor:null,last:new THREE.Vector3(),side:null};
+  grip.addEventListener('connected',e=>{
+    h.side=e.data.handedness;
+    if(h.side==='right'){
+      const pick=new THREE.Mesh(new THREE.BoxGeometry(0.05,0.05,0.4),new THREE.MeshLambertMaterial({color:0x999999}));
+      pick.position.z=-0.2; grip.add(pick);
+    }
+  });
+  return h;
+});
+
+const vel=new THREE.Vector3(), clock=new THREE.Clock();
+let cooldown=0;
+renderer.setAnimationLoop(()=>{
+  const dt=Math.min(clock.getDelta(),0.05); cooldown-=dt;
+  const push=new THREE.Vector3(); let touching=0;
+  for(const h of hands){
+    if(!h.side) continue;
+    // longer arms than real life, like an ape
+    const local=h.grip.position.clone().sub(camera.position).multiplyScalar(1.4).add(camera.position);
+    h.mesh.position.copy(local);
+    const p=local.clone().add(rig.position);
+    if(h.anchor && p.distanceTo(h.anchor)>0.6) h.anchor=null;
+    const s=solids.find(m=>m.box.distanceToPoint(p)<0.08);
+    if(s && !h.anchor) h.anchor=p.clone();
+    else if(!s && h.anchor && p.y>h.anchor.y+0.03) h.anchor=null;
+    if(h.anchor){push.add(h.anchor.clone().sub(p)); touching++;}
+
+    if(h.side==='right'){
+      const tip=new THREE.Vector3(0,0,-0.4).applyQuaternion(h.grip.quaternion).add(h.grip.position);
+      const speed=tip.distanceTo(h.last)/dt; h.last.copy(tip); tip.add(rig.position);
+      const r=rocks.find(m=>m.box.distanceToPoint(tip)<0.15);
+      if(r && speed>1.2 && cooldown<=0){
+        cooldown=0.4; r.health--; r.scale.multiplyScalar(0.85); r.box.setFromObject(r);
+        if(r.health<=0){
+          scene.remove(r); rocks.splice(rocks.indexOf(r),1); solids.splice(solids.indexOf(r),1);
+          score++; draw(); addRock();
+        }
+      }
+    }
+  }
+  if(touching) vel.copy(push.divideScalar(touching).divideScalar(dt)).clampLength(0,6);
+  else {vel.y-=9.8*dt; vel.x*=0.99; vel.z*=0.99;}
+  rig.position.addScaledVector(vel,dt);
+  if(rig.position.y<0){rig.position.y=0; vel.set(0,0,0);}
+  // keep your head inside the walls
+  for(const a of['x','z'])
+    rig.position[a]=THREE.MathUtils.clamp(rig.position[a],-7.4-camera.position[a],7.4-camera.position[a]);
+  renderer.render(scene,camera);
+});
+
+const button=document.getElementById('b');
+button.onclick=async()=>{
+  try{
+    const session=await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['local-floor']});
+    renderer.xr.setReferenceSpaceType('local-floor');
+    await renderer.xr.setSession(session);
+    button.hidden=true; session.addEventListener('end',()=>button.hidden=false);
+  }catch(e){button.textContent = !navigator.xr
+      ? 'No VR in this browser. Use the Quest browser with your https link.'
+      : 'VR did not start: ' + e.name + ' - ' + e.message;}
+};
+</script></body></html>
